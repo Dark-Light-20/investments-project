@@ -1,5 +1,8 @@
 import { CdtGateway, CDTRate } from "@dark-light-20/invest-domain";
-import { extractCdtRowsBySections } from "../utils/cdt-pdf.utils.js";
+import {
+  extractCdtRowsBySections,
+  extractCdtRowsFromText,
+} from "../utils/cdt-pdf.utils.js";
 import { cdtMapper } from "../mappers/cdt.mapper.js";
 import PDFParser, { Output } from "pdf2json";
 
@@ -18,6 +21,14 @@ export class CdtService implements CdtGateway {
   private readonly USER_AGENT =
     process.env.CDT_USER_AGENT ??
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  private readonly READER_BASE_URL =
+    process.env.CDT_READER_URL ?? "https://r.jina.ai/";
+  private readonly READER_API_KEY = process.env.CDT_READER_API_KEY ?? "";
+  private readonly READER_TIMEOUT_MS = Number(
+    process.env.CDT_READER_TIMEOUT_MS ?? 30_000,
+  );
+  private readonly ENABLE_READER_FALLBACK =
+    (process.env.CDT_READER_FALLBACK ?? "true").toLowerCase() !== "false";
 
   async getAllCDTRates(): Promise<CDTRate[]> {
     const cachedRates = this.getValidCachedRates(Date.now());
@@ -69,10 +80,63 @@ export class CdtService implements CdtGateway {
   }
 
   private async fetchRatesFromPdf(): Promise<CDTRate[]> {
-    const pdfBuffer = await this.getPdfBuffer(this.CDT_PDF_URL);
-    const pdfData = await this.parsePdfBuffer(pdfBuffer);
-    const rawCdtRows = extractCdtRowsBySections(pdfData);
-    return cdtMapper(rawCdtRows);
+    try {
+      const pdfBuffer = await this.getPdfBuffer(this.CDT_PDF_URL);
+      const pdfData = await this.parsePdfBuffer(pdfBuffer);
+      const rawCdtRows = extractCdtRowsBySections(pdfData);
+      return cdtMapper(rawCdtRows);
+    } catch (directError) {
+      if (!this.ENABLE_READER_FALLBACK) {
+        throw directError;
+      }
+
+      console.warn(
+        `[CdtService] Direct PDF fetch failed (${this.getErrorMessage(
+          directError,
+        )}). Trying reader fallback...`,
+      );
+
+      try {
+        const pdfText = await this.getPdfTextFromReader(this.CDT_PDF_URL);
+        const rawCdtRows = extractCdtRowsFromText(pdfText);
+        return cdtMapper(rawCdtRows);
+      } catch (readerError) {
+        throw new Error(
+          `Failed to obtain Davivienda CDT rates. Direct PDF: ${this.getErrorMessage(
+            directError,
+          )}. Reader fallback: ${this.getErrorMessage(readerError)}`,
+        );
+      }
+    }
+  }
+
+  private async getPdfTextFromReader(pdfUrl: string): Promise<string> {
+    const readerUrl = `${this.READER_BASE_URL.replace(/\/+$/, "")}/${pdfUrl}`;
+
+    const response = await fetch(readerUrl, {
+      headers: {
+        accept: "text/plain,text/markdown;q=0.9,*/*;q=0.8",
+        ...(this.READER_API_KEY
+          ? { authorization: `Bearer ${this.READER_API_KEY}` }
+          : {}),
+      },
+      signal: AbortSignal.timeout(this.READER_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch PDF text from reader: ${response.status}`);
+    }
+
+    const text = await response.text();
+    if (!text.trim()) {
+      throw new Error("Failed to fetch PDF text from reader: empty response.");
+    }
+
+    return text;
+  }
+
+  private getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
   }
 
   private async getPdfBuffer(pdfUrl: string): Promise<Buffer> {

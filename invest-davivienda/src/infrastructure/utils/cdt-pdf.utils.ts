@@ -158,9 +158,10 @@ const parseTermRanges = (rowText: string): TermRange[] => {
   return ranges;
 };
 
-const extractRowsFromPseTextBlock = (pdfData: Output): CdtPdfRow[] => {
-  const fullText = normalizeSpaces(extractAllTextFromPdf(pdfData));
-  const sectionMatch = fullText.match(TARGET_SECTION_BLOCK_REGEX);
+const extractRowsFromNormalizedText = (
+  normalizedText: string,
+): CdtPdfRow[] => {
+  const sectionMatch = normalizedText.match(TARGET_SECTION_BLOCK_REGEX);
 
   if (!sectionMatch) {
     return [];
@@ -200,8 +201,8 @@ const extractRowsFromPseTextBlock = (pdfData: Output): CdtPdfRow[] => {
   return extractedRows;
 };
 
-export const extractCdtRowsBySections = (pdfData: Output): CdtPdfRow[] => {
-  const extractedRows = extractRowsFromPseTextBlock(pdfData);
+const extractRowsOrThrow = (text: string): CdtPdfRow[] => {
+  const extractedRows = extractRowsFromNormalizedText(normalizeSpaces(text));
 
   if (!extractedRows.length) {
     throw new Error(
@@ -211,3 +212,9 @@ export const extractCdtRowsBySections = (pdfData: Output): CdtPdfRow[] => {
 
   return extractedRows;
 };
+
+export const extractCdtRowsFromText = (text: string): CdtPdfRow[] =>
+  extractRowsOrThrow(text);
+
+export const extractCdtRowsBySections = (pdfData: Output): CdtPdfRow[] =>
+  extractRowsOrThrow(extractAllTextFromPdf(pdfData));
